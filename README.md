@@ -24,18 +24,25 @@ This repository contains selected development tools, systems, and documentation 
 ```
 ArcHive-Inc/
 ├── .github/
-│   └── ISSUE_TEMPLATE/
-│       ├── bug_report.md
-│       └── feature_request.md
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.md
+│   │   └── feature_request.md
+│   └── workflows/
+│       └── rust.yml
 ├── docs/
 │   └── CHANGELOG.md
 ├── scripts/
 │   ├── anti-cheat/
 │   │   ├── anti_cheat.lua
-│   │   └── rust/              (experimental)
+│   │   └── rust/                (experimental)
 │   │       ├── Cargo.toml
 │   │       └── src/
-│   │           └── lib.rs
+│   │           ├── lib.rs
+│   │           └── main.rs
+│   ├── lag-compensation/        (experimental)
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   │       └── lib.rs
 │   └── tools/
 │       └── military_group_tracker.py
 ├── .gitignore
@@ -48,11 +55,12 @@ ArcHive-Inc/
 
 [![Rust tests](https://github.com/jh2g/ArcHive-Inc/actions/workflows/rust.yml/badge.svg)](https://github.com/jh2g/ArcHive-Inc/actions/workflows/rust.yml)
 
-We are experimenting with Rust. `scripts/anti-cheat/rust/` contains an early
-Rust port of our anti-cheat detection logic. It is not used in production, and
-it does not run inside Roblox, which only supports Luau. The Luau script in
-`scripts/anti-cheat/anti_cheat.lua` remains the one that runs in-game. Expect
-this part of the repo to change.
+We are experimenting with Rust. None of this code runs inside Roblox, which only supports Luau, and none of it is used in production.
+
+- `scripts/anti-cheat/rust/` is a Rust port of our anti-cheat detection logic, plus a small HTTP service that a Roblox server can send events to. The Luau script in `scripts/anti-cheat/anti_cheat.lua` remains the one that runs in-game.
+- `scripts/lag-compensation/` is an engine-agnostic lag compensation library, written with a possible future non-Roblox build in mind. It is not connected to any game yet.
+
+Both crates have automated tests that run in CI. Expect this part of the repo to change.
 
 ---
 
