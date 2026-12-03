@@ -23,19 +23,34 @@ This repository contains selected development tools, systems, and documentation 
 
 ```
 ArcHive-Inc/
+├── .github/
+│   └── ISSUE_TEMPLATE/
+│       ├── bug_report.md
+│       └── feature_request.md
 ├── docs/
-│   └── CHANGELOG.md              # Detailed change logs
+│   └── CHANGELOG.md
 ├── scripts/
 │   ├── anti-cheat/
-│   │   └── anti_cheat.lua        # Server-side anti-cheat system
+│   │   ├── anti_cheat.lua
+│   │   └── rust/              (experimental)
+│   │       ├── Cargo.toml
+│   │       └── src/
+│   │           └── lib.rs
 │   └── tools/
 │       └── military_group_tracker.py
-├── .github/
-│   └── ISSUE_TEMPLATE/           # Bug report & feature request templates
+├── .gitignore
 ├── CONTRIBUTING.md
 ├── LICENSE
 └── README.md
 ```
+
+## Experimental: Rust
+
+We are experimenting with Rust. `scripts/anti-cheat/rust/` contains an early
+Rust port of our anti-cheat detection logic. It is not used in production, and
+it does not run inside Roblox, which only supports Luau. The Luau script in
+`scripts/anti-cheat/anti_cheat.lua` remains the one that runs in-game. Expect
+this part of the repo to change.
 
 ---
 
