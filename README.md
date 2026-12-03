@@ -46,6 +46,8 @@ ArcHive-Inc/
 
 ## Experimental: Rust
 
+[![Rust tests](https://github.com/jh2g/ArcHive-Inc/actions/workflows/rust.yml/badge.svg)](https://github.com/jh2g/ArcHive-Inc/actions/workflows/rust.yml)
+
 We are experimenting with Rust. `scripts/anti-cheat/rust/` contains an early
 Rust port of our anti-cheat detection logic. It is not used in production, and
 it does not run inside Roblox, which only supports Luau. The Luau script in
