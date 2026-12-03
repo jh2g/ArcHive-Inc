@@ -71,10 +71,13 @@ enum Event {
 #[derive(Serialize)]
 struct VerdictOut {
     player_id: PlayerId,
-    /// "flag" or "kick"
+    /// "flag", "quarantine" or "kick"
     action: &'static str,
     reason: String,
     strikes: u32,
+    /// Server time at which a quarantine ends. Only present for "quarantine".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    until: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -94,12 +97,25 @@ fn push_verdict(out: &mut Vec<VerdictOut>, player_id: PlayerId, verdict: Verdict
             action: "flag",
             reason: violation.to_string(),
             strikes,
+            until: None,
+        }),
+        Verdict::Quarantine {
+            violation,
+            strikes,
+            until,
+        } => out.push(VerdictOut {
+            player_id,
+            action: "quarantine",
+            reason: violation.to_string(),
+            strikes,
+            until: Some(until),
         }),
         Verdict::Kick { violation, strikes } => out.push(VerdictOut {
             player_id,
             action: "kick",
             reason: violation.to_string(),
             strikes,
+            until: None,
         }),
     }
 }
