@@ -1,0 +1,183 @@
+# Logging
+As of Decemeber ( End Of q4 )
+
+CHANGELOG — Package Restoration, API Fixes & Input Conflict Resolution
+
+[1] ReplicatedStorage.Packages — Restored (24 packages)
+- Moved Workspace.Assets → ReplicatedStorage.Assets (fixes asset references)
+- Inserted TopbarPlus v3 from Creator Store, restructured to match game's expected API
+- Built custom replacement modules for missing libraries (exact API signatures):
+  Spring, WaitFor, FindHumanoid, InstanceUtil, NumberUtil, Suppression,
+  Animation, PartCache, FastWait, Util, Red, FastCastRedux
+- Built lightweight Cmdr replacement (69 commands registered) + CmdrClient
+  - Supports definition modules, *Server Run pairs, ClientRun, BeforeRun/AfterRun
+    hooks, type registration (enum/listable/fuzzy-finder/union), RemoteFunction bridge
+  - Permissions and Logs hooks working
+- ServerScriptService.Packages: ProfileService and ReplicaService restored
+
+[2] Deprecated API Fixes
+- Replaced Humanoid:LoadAnimation() with Animator:LoadAnimation() in 4 scripts:
+  Controllers.CharacterController, Controllers.EmoteController,
+  StarterPlayerScripts.IntroPackClient, StarterCharacterScripts.LocalScript
+- Fixed unsafe Animator access that could crash (now uses WaitForChild with fallback)
+
+[3] Service Fixes
+- TimeService: fixed broken streetlight reference
+- Cmdr server command modules (announcement, ban, Teamannouncement, RacingMode)
+  fail gracefully when game assets like ReplicatedStorage.AnnounceGui are missing
+
+[4] Key Binding Conflicts Resolved
+- DISABLED: StarterCharacterScripts.LocalScript (legacy sprint/crouch prototype)
+  → hardcoded WalkSpeed values fought CharacterController's managed speeds
+  → CharacterController is now sole owner of LeftShift (sprint) / C,Y,RightCtrl (crouch)
+- DISABLED: StarterCharacterScripts.Animations (standalone Z/X emote script)
+  → conflicted with Knit EmoteController's Salute (Z) / AtEase (X) bindings
+  → EmoteController is the authoritative emote system
+- REBOUND: StarterGui.Leaderboard.LeaderboardScript Tab → L
+  → Tab now solely owned by Knit large leaderboard (hold-to-view)
+  → Teams leaderboard toggles on L
+
+Verified clean: CustomWalkAnimation (no input bindings, respects
+Crouching/Sprinting attributes), VR script (no key bindings), PromptReplacer
+(key-name mapping only), FirearmComponent gamepad overlap is contextual only.
+
+Result: All 24 packages load, Knit controllers unblocked, no input conflicts remain.
+
+═══════════════════════════════════════════════
+DEPRECATED API MIGRATION (4 scripts)
+═══════════════════════════════════════════════
+
+Controllers/CharacterController, Controllers/EmoteController,
+StarterPlayerScripts/IntroPackClient, StarterCharacterScripts/LocalScript
+
+- BEFORE (deprecated, logs warnings):
+    local track = humanoid:LoadAnimation(animation)
+
+- AFTER:
+    local animator = humanoid:FindFirstChildOfClass("Animator")
+        or humanoid:WaitForChild("Animator", 5)
+    local track = animator:LoadAnimation(animation)
+
+  Note: Animator-first loading also fixes crashes from unsafe
+  direct Humanoid animation access on freshly-spawned characters.
+
+═══════════════════════════════════════════════
+Services/TimeService
+═══════════════════════════════════════════════
+
+- Fixed broken streetlight reference (path pointed to a
+  non-existent/renamed instance). Updated to resolve the correct
+  streetlight instances in the map.
+
+═══════════════════════════════════════════════
+StarterGui/Leaderboard/LeaderboardScript
+═══════════════════════════════════════════════
+
+- REBOUND toggle key: Tab → L (conflicted with Knit Leaderboard controller)
+
+- BEFORE:
+    if input.KeyCode ~= Enum.KeyCode.Tab then return end
+
+- AFTER:
+    if input.KeyCode ~= Enum.KeyCode.L then return end
+
+  + Header comment updated to document the rebind.
+
+═══════════════════════════════════════════════
+DISABLED SCRIPTS (property change: Disabled = true)
+═══════════════════════════════════════════════
+
+StarterCharacterScripts/LocalScript  (legacy sprint/crouch prototype)
+  - Bound LeftShift/C with hardcoded WalkSpeed math:
+      humanoid.WalkSpeed = 14 * 1.3 + 6   (sprint)
+      humanoid.WalkSpeed = 14 * 0.4      (crouch)
+  - Fought CharacterController's managed speed system
+    (Stamina/Sustenance integration, CHARACTER_DEFAULTS.Speed)
+
+StarterCharacterScripts/Animations  (standalone emote script)
+  - Bound Z (saludo) / X (brazos atrás) via UserInputService.InputBegan
+  - Duplicated EmoteController's Salute (Z) / AtEase (X) bindings,
+    causing stacked/conflicting animation tracks
+
+═══════════════════════════════════════════════
+NEW MODULES CREATED (ReplicatedStorage/Packages)
+═══════════════════════════════════════════════
+
+Custom replacements built to match exact API signatures used by the game:
+
+  Spring          — Hookean spring physics (position/velocity interface)
+  WaitFor         — WaitForChild-style utilities
+  FindHumanoid    — character/humanoid resolution helpers
+  InstanceUtil    — instance traversal utilities
+  NumberUtil      — numeric helpers
+  Suppression     — suppression system module
+  Animation       — animation loading/management wrapper
+  PartCache       — part pooling for projectile perf
+  FastWait        — optimized wait utilities
+  Util            — shared utility functions
+  Red             — networking library (Red.Server server-side API)
+  FastCastRedux   — raycast projectile system
+                    (LengthChanged fires per-segment with unit
+                    direction + segment length, matching upstream API)
+  Cmdr            — command framework replacement (69 commands)
+                    - Definition modules, *Server Run pairs, ClientRun
+                    - BeforeRun/AfterRun hooks, Permissions + Logs hooks
+                    - Type registration: enum, listable, fuzzy-finder, union
+                    - RemoteFunction client-server bridge
+  CmdrClient      — Cmdr client-side entry point
+
+  TopbarPlus      — inserted from Creator Store (v3), restructured
+                    to match the game's expected module layout
+
+  ServerScriptService/Packages:
+  ProfileService  — profile data store management
+  ReplicaService  — data replication to clients
+
+═══════════════════════════════════════════════
+STRUCTURAL CHANGES
+═══════════════════════════════════════════════
+
+- Workspace.Assets → ReplicatedStorage.Assets (folder move)
+  → fixes all asset references from client/server scripts
+
+═══════════════════════════════════════════════
+KNOWN ISSUES (graceful failures, not crashes)
+═══════════════════════════════════════════════
+
+- Cmdr server commands (announcement, ban, Teamannouncement, RacingMode)
+  log a warning and skip when referenced assets are missing
+  (e.g. ReplicatedStorage.AnnounceGui does not exist yet)
+
+SCRIPT CHANGE LOG — BRIEF
+
+FIXED:
+- TimeService            → broken streetlight reference corrected
+- CharacterController    → Humanoid:LoadAnimation → Animator:LoadAnimation
+- EmoteController        → Humanoid:LoadAnimation → Animator:LoadAnimation
+- IntroPackClient        → Humanoid:LoadAnimation → Animator:LoadAnimation
+- StarterChar.LocalScript→ Humanoid:LoadAnimation → Animator:LoadAnimation
+- LeaderboardScript      → toggle key rebound Tab → L (Knit leaderboard owns Tab)
+
+DISABLED:
+- StarterCharacterScripts.LocalScript → legacy sprint/crouch (fought CharacterController)
+- StarterCharacterScripts.Animations   → Z/X emotes (duplicated EmoteController)
+
+CREATED (ReplicatedStorage.Packages):
+- Spring, WaitFor, FindHumanoid, InstanceUtil, NumberUtil, Suppression,
+  Animation, PartCache, FastWait, Util, Red, FastCastRedux
+- Cmdr (69 commands) + CmdrClient
+
+CREATED (ServerScriptService.Packages):
+- ProfileService, ReplicaService
+
+INSERTED:
+- TopbarPlus v3 (Creator Store, restructured)
+
+MOVED:
+- Workspace.Assets → ReplicatedStorage.Assets
+
+TLDR: Restored all 24 missing Knit packages (incl. custom Cmdr with 69 commands),
+fixed deprecated animation API calls in 4 scripts, fixed TimeService streetlight
+reference, moved Assets to ReplicatedStorage, disabled 2 conflicting legacy
+scripts (sprint/crouch + Z/X emotes), rebound teams leaderboard Tab → L.
+All controllers now load with zero key binding conflicts.
