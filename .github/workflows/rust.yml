@@ -4,17 +4,22 @@ on:
   push:
     paths:
       - "scripts/anti-cheat/rust/**"
+      - "scripts/lag-compensation/**"
       - ".github/workflows/rust.yml"
   pull_request:
     paths:
       - "scripts/anti-cheat/rust/**"
+      - "scripts/lag-compensation/**"
 
 jobs:
   test:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: scripts/anti-cheat/rust
+    strategy:
+      matrix:
+        crate:
+          - scripts/anti-cheat/rust
+          - scripts/lag-compensation
     steps:
       - uses: actions/checkout@v5
       - run: cargo test
+        working-directory: ${{ matrix.crate }}
