@@ -181,3 +181,6 @@ fixed deprecated animation API calls in 4 scripts, fixed TimeService streetlight
 reference, moved Assets to ReplicatedStorage, disabled 2 conflicting legacy
 scripts (sprint/crouch + Z/X emotes), rebound teams leaderboard Tab → L.
 All controllers now load with zero key binding conflicts.
+
+Currently there has been no fix to the roblox animation issue but we are still looking for a fix within the issue but sadly there has been no luck, so far roblox
+doesn't like us having our own animation's.
