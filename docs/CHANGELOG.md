@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Anti-Cheat Quarantine & Experimental Lag Compensation
+
+**As of December (End of Q4)**
+
+**[1] Quarantine Tier (Luau + Rust)**
+
+- Added a temporary punishment between flagging and kicking
+  - Flag (under 3 strikes) → quarantine (3 strikes, 45 seconds) → kick (5 strikes)
+  - In Luau, a quarantined player's `ReplicationFocus` is moved to a far-away empty part, so the world stops streaming to them (requires `Workspace.StreamingEnabled`)
+  - Nothing is judged during quarantine, and the player gets a grace period afterwards
+  - Sets an `AntiCheatQuarantined` attribute on the player for UI use
+- Rust engine gained a matching `Quarantine` verdict (4 new tests); the HTTP service now returns a `quarantine` action
+- Dry-run mode (on by default) logs "would quarantine" without changing anything for the player
+- The Rust bridge only logs quarantine verdicts unless `ApplyQuarantine` is enabled
+
+**[2] Lag Compensation Crate (Experimental)**
+
+- Added `scripts/lag-compensation/`, an engine-agnostic Rust crate for rewinding hit detection (position history, interpolation, capsule hit tests, capped rewind)
+- Intended for a possible future non-Roblox build; it cannot run inside Roblox and is not connected to the current game
+- 14 unit tests
+
+**[3] Tooling**
+
+- The Rust workflow now tests both crates and uses `actions/checkout@v5`
+
+**Result:** Both Rust crates build and pass tests in CI. The Luau quarantine has not been tested in live play.
+
+---
 ### Repository Cleanup, Anti-Cheat Rewrite & Experimental Rust Service
 
 **As of December (End of Q4)**
@@ -118,6 +146,8 @@ Verified clean: CustomWalkAnimation, VR script, PromptReplacer, FirearmComponent
 ---
 
 **Known Issues**
+- Quarantine (ReplicationFocus culling) not yet tested in live play; behavior of the quarantined player's own character and physics is unverified
+- Lag compensation crate is not integrated with any game; hitscan only (no projectile support)
 - Anti-cheat v2 thresholds not yet tuned against live play (dry-run mode on)
 - Anti-cheat shot checks expect `ShotFired:FireServer(weaponName, direction)`; weapon scripts still need updating
 - Cmdr server commands log a warning and skip when referenced assets are missing
