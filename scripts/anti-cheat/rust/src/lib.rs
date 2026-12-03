@@ -107,6 +107,11 @@ pub struct Config {
     pub strike_window: f64,
     /// Total strike weight within the window that triggers a kick.
     pub kick_threshold: u32,
+    /// Strike total at which a player is quarantined: a temporary, reversible
+    /// punishment short of a kick. `None` disables quarantine.
+    pub quarantine_threshold: Option<u32>,
+    /// How long a quarantine lasts, in seconds.
+    pub quarantine_duration: f64,
 }
 
 impl Default for Config {
@@ -126,6 +131,8 @@ impl Default for Config {
             aim_accuracy_threshold: 0.95,
             strike_window: 120.0,
             kick_threshold: 5,
+            quarantine_threshold: Some(3),
+            quarantine_duration: 45.0,
         }
     }
 }
@@ -174,6 +181,15 @@ pub enum Verdict {
     Clean,
     /// Suspicious, but under the kick threshold. Log it.
     Flagged { violation: Violation, strikes: u32 },
+    /// Quarantine threshold reached. Apply the temporary punishment (for
+    /// example cutting the player off from the world's replication) until
+    /// server time `until`. The engine judges nothing from this player until
+    /// then, and gives them a grace period afterwards.
+    Quarantine {
+        violation: Violation,
+        strikes: u32,
+        until: f64,
+    },
     /// Strike threshold reached. Remove the player.
     Kick { violation: Violation, strikes: u32 },
 }
@@ -189,6 +205,7 @@ struct PlayerState {
     last_shot: HashMap<String, f64>,
     recent_shots: VecDeque<bool>,
     strikes: VecDeque<(f64, u32)>,
+    quarantine_until: Option<f64>,
 }
 
 pub struct AntiCheat {
@@ -207,6 +224,25 @@ impl AntiCheat {
     /// Call when a player leaves.
     pub fn remove_player(&mut self, id: PlayerId) {
         self.players.remove(&id);
+    }
+
+    /// Whether the player is under quarantine at server time `now`.
+    pub fn is_quarantined(&self, id: PlayerId, now: f64) -> bool {
+        self.players
+            .get(&id)
+            .and_then(|state| state.quarantine_until)
+            .map_or(false, |until| now < until)
+    }
+
+    /// Ends a quarantine early (for example a staff override). The player gets
+    /// the normal grace period afterwards.
+    pub fn release_quarantine(&mut self, id: PlayerId, now: f64) {
+        let grace = self.config.grace_period;
+        if let Some(state) = self.players.get_mut(&id) {
+            state.quarantine_until = None;
+            state.last_move = None;
+            state.grace_until = now + grace;
+        }
     }
 
     /// Call when a player (re)spawns. Clears the movement baseline so the jump
@@ -231,6 +267,11 @@ impl AntiCheat {
     pub fn record_movement(&mut self, id: PlayerId, sample: MovementSample) -> Verdict {
         let cfg = &self.config;
         let state = self.players.entry(id).or_default();
+
+        if in_quarantine(cfg, state, sample.time) {
+            state.last_move = None;
+            return Verdict::Clean;
+        }
 
         let previous = state.last_move;
 
@@ -280,6 +321,10 @@ impl AntiCheat {
     pub fn record_shot(&mut self, id: PlayerId, sample: ShotSample) -> Verdict {
         let cfg = &self.config;
         let state = self.players.entry(id).or_default();
+
+        if in_quarantine(cfg, state, sample.time) {
+            return Verdict::Clean;
+        }
 
         // Accuracy window.
         state.recent_shots.push_back(sample.hit);
@@ -337,10 +382,40 @@ fn register(cfg: &Config, state: &mut PlayerState, now: f64, violation: Violatio
         }
     }
     let strikes: u32 = state.strikes.iter().map(|&(_, w)| w).sum();
+
     if strikes >= cfg.kick_threshold {
-        Verdict::Kick { violation, strikes }
-    } else {
-        Verdict::Flagged { violation, strikes }
+        state.quarantine_until = None;
+        return Verdict::Kick { violation, strikes };
+    }
+
+    if let Some(threshold) = cfg.quarantine_threshold {
+        if strikes >= threshold && state.quarantine_until.is_none() {
+            let until = now + cfg.quarantine_duration;
+            state.quarantine_until = Some(until);
+            return Verdict::Quarantine {
+                violation,
+                strikes,
+                until,
+            };
+        }
+    }
+
+    Verdict::Flagged { violation, strikes }
+}
+
+/// True while the player is quarantined. When a quarantine has just run out,
+/// this clears it and starts a grace period, so the player isn't judged on
+/// movement caused by the punishment itself.
+fn in_quarantine(cfg: &Config, state: &mut PlayerState, now: f64) -> bool {
+    match state.quarantine_until {
+        Some(until) if now < until => true,
+        Some(_) => {
+            state.quarantine_until = None;
+            state.last_move = None;
+            state.grace_until = now + cfg.grace_period;
+            false
+        }
+        None => false,
     }
 }
 
@@ -430,7 +505,10 @@ mod tests {
 
     #[test]
     fn repeated_violations_lead_to_kick() {
-        let mut ac = AntiCheat::new(Config::default());
+        let mut ac = AntiCheat::new(Config {
+            quarantine_threshold: None,
+            ..Config::default()
+        });
         ac.record_movement(1, mv(0.0, 0.0, 0.0, 0.0));
         assert!(matches!(
             ac.record_movement(1, mv(0.2, 300.0, 0.0, 0.0)),
@@ -505,5 +583,67 @@ mod tests {
             let v = ac.record_shot(1, shot(i as f64 * 0.5, "rifle", i % 2 == 0));
             assert_eq!(v, Verdict::Clean);
         }
+    }
+
+    // --- quarantine ---
+
+    /// Two teleports in a row: strikes 2 (flagged) then 4 (quarantine).
+    fn quarantined_player() -> AntiCheat {
+        let mut ac = AntiCheat::new(Config::default());
+        ac.record_movement(1, mv(0.0, 0.0, 0.0, 0.0));
+        ac.record_movement(1, mv(0.2, 300.0, 0.0, 0.0));
+        ac.record_movement(1, mv(0.4, 0.0, 0.0, 0.0));
+        ac
+    }
+
+    #[test]
+    fn quarantine_comes_before_kick() {
+        let mut ac = AntiCheat::new(Config::default());
+        ac.record_movement(1, mv(0.0, 0.0, 0.0, 0.0));
+        assert!(matches!(
+            ac.record_movement(1, mv(0.2, 300.0, 0.0, 0.0)),
+            Verdict::Flagged { strikes: 2, .. }
+        ));
+        match ac.record_movement(1, mv(0.4, 0.0, 0.0, 0.0)) {
+            Verdict::Quarantine { strikes, until, .. } => {
+                assert_eq!(strikes, 4);
+                assert!((until - 45.4).abs() < 1e-9);
+            }
+            other => panic!("expected quarantine, got {other:?}"),
+        }
+        assert!(ac.is_quarantined(1, 1.0));
+        assert!(!ac.is_quarantined(1, 50.0));
+    }
+
+    #[test]
+    fn nothing_is_judged_during_quarantine() {
+        let mut ac = quarantined_player();
+        assert_eq!(ac.record_movement(1, mv(0.6, 300.0, 0.0, 0.0)), Verdict::Clean);
+        // Shots are ignored too: this pair would be rapid fire otherwise.
+        assert_eq!(ac.record_shot(1, shot(1.00, "rifle", false)), Verdict::Clean);
+        assert_eq!(ac.record_shot(1, shot(1.02, "rifle", false)), Verdict::Clean);
+    }
+
+    #[test]
+    fn repeat_offender_is_kicked_after_quarantine() {
+        let mut ac = quarantined_player(); // quarantined until 45.4
+        // Quarantine over: grace period begins and the movement baseline resets.
+        assert_eq!(ac.record_movement(1, mv(46.0, 0.0, 0.0, 0.0)), Verdict::Clean);
+        assert_eq!(ac.record_movement(1, mv(46.2, 300.0, 0.0, 0.0)), Verdict::Clean);
+        // Long gap: new baseline, no judgement.
+        assert_eq!(ac.record_movement(1, mv(50.0, 0.0, 0.0, 0.0)), Verdict::Clean);
+        // The earlier strikes are still counted, so one more teleport is a kick.
+        assert!(matches!(
+            ac.record_movement(1, mv(50.2, 300.0, 0.0, 0.0)),
+            Verdict::Kick { strikes: 6, .. }
+        ));
+    }
+
+    #[test]
+    fn quarantine_can_be_released_early() {
+        let mut ac = quarantined_player();
+        assert!(ac.is_quarantined(1, 1.0));
+        ac.release_quarantine(1, 1.0);
+        assert!(!ac.is_quarantined(1, 1.0));
     }
 }
