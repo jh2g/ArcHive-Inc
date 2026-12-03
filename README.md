@@ -1,6 +1,6 @@
 # ArcHive Inc
 
-**Official repository for ArcHive Inc** — a Roblox game studio building polished multiplayer experiences.
+**Official repository for ArcHive Inc** a Roblox game studio building polished multiplayer experiences.
 
 We are currently focused on our flagship Roblox title, with active development on core systems including anti-cheat, animation pipelines, networking, and player management tools.
 
