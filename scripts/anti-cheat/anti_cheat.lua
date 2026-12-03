@@ -1,16 +1,23 @@
 --[[
-	ArcHive Inc - Server-side Anti-Cheat (v2 + optional Rust bridge)
+	ArcHive Inc - Server-side Anti-Cheat (v2 + quarantine + optional Rust bridge)
 	Detects speed hacking, teleports, rapid fire, and aimbot-like accuracy.
 	Place this Script in ServerScriptService.
+
+	Punishment tiers (by strike total):
+	  flag        -> logged only
+	  quarantine  -> Config.Quarantine.Threshold: the player's replication focus is
+	                 moved far away for a while, so their client stops receiving the
+	                 world around them (needs Workspace.StreamingEnabled)
+	  kick        -> Config.KickThreshold: removed from the game
 
 	What changed from v1:
 	  * Speed is measured horizontally, so falling is no longer flagged.
 	  * One sampling loop for all players (every SampleInterval seconds).
 	  * Grace period after joining/respawning, plus a hook for your own teleports.
-	  * Strike system: violations add strikes that expire; a kick needs several.
+	  * Strike system: violations add strikes that expire; punishments need several.
 	  * Hits are verified by a SERVER raycast, not trusted from the client.
 	  * Per-weapon fire rates, with tolerance for network jitter.
-	  * DryRun mode: log only, never kick. Leave it on until you've tuned the numbers.
+	  * DryRun mode: log only, never punish. Leave it on until you've tuned the numbers.
 	  * Optional bridge: forwards events to the Rust service (Config.Bridge).
 	    Off by default. These local checks always keep working without it.
 
@@ -21,6 +28,9 @@
 	Authorized teleports (checkpoints, portals, etc.). Before moving a player from
 	another server script, tell the anti-cheat:
 	  game.ServerStorage.AntiCheatGrace:Fire(player, 3)  -- 3 seconds of leniency
+
+	While quarantined, a player has the attribute "AntiCheatQuarantined" = true.
+	Your UI can read it to tell them what's happening.
 ]]
 
 local Players = game:GetService("Players")
@@ -33,7 +43,7 @@ local HttpService = game:GetService("HttpService")
 -- Configuration
 -- ---------------------------------------------------------------------------
 local Config = {
-	DryRun = true,                  -- true = log only, never kick
+	DryRun = true,                  -- true = log only, never quarantine or kick
 
 	SampleInterval = 0.25,          -- seconds between movement checks
 	SpeedLimit = 50,                -- max horizontal studs/second
@@ -59,6 +69,17 @@ local Config = {
 	StrikeWindow = 120,             -- seconds before a strike expires
 	KickThreshold = 5,              -- total strike weight that triggers a kick
 
+	-- Temporary punishment between flagging and kicking. Needs
+	-- Workspace.StreamingEnabled; otherwise it switches itself off at startup.
+	Quarantine = {
+		Enabled = true,
+		Threshold = 3,              -- strike total that triggers it (must be below KickThreshold)
+		Duration = 45,              -- seconds
+		-- Where the player's replication focus is sent. Pick somewhere far from
+		-- anything in your map.
+		FocusPosition = Vector3.new(0, 25000, 0),
+	},
+
 	-- Optional connection to the Rust service. See the setup steps in the repo.
 	Bridge = {
 		Enabled = false,
@@ -66,7 +87,8 @@ local Config = {
 		SecretName = "AntiCheatKey",             -- name of the secret in Creator Hub
 		FlushInterval = 2,                       -- seconds between uploads
 		MaxQueue = 3000,                         -- events held while uploading fails
-		ApplyKicks = false,                      -- false = Rust verdicts are only logged
+		ApplyKicks = false,                      -- false = Rust kick verdicts are only logged
+		ApplyQuarantine = false,                 -- false = Rust quarantine verdicts are only logged
 	},
 }
 
@@ -90,6 +112,7 @@ local function newState()
 		lastShot = {},
 		recentShots = {},
 		strikes = {},
+		quarantineUntil = nil,
 	}
 end
 
@@ -97,6 +120,79 @@ local function resetBaseline(state, grace)
 	state.lastPos = nil
 	state.lastTime = nil
 	state.graceUntil = os.clock() + (grace or Config.GracePeriod)
+end
+
+-- ---------------------------------------------------------------------------
+-- Quarantine (replication-focus culling)
+-- ---------------------------------------------------------------------------
+-- With instance streaming, the server only sends a player the world around
+-- their replication focus (normally their character). Pointing the focus at an
+-- empty, far-away part stops the world from streaming to them.
+local focusPart = nil
+
+local function getFocusPart()
+	if focusPart and focusPart.Parent then
+		return focusPart
+	end
+	local part = Instance.new("Part")
+	part.Name = "AntiCheatQuarantineFocus"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Transparency = 1
+	part.Size = Vector3.new(1, 1, 1)
+	part.Position = Config.Quarantine.FocusPosition
+	part.Parent = workspace
+	focusPart = part
+	return part
+end
+
+local function startQuarantine(player, state, duration)
+	state.quarantineUntil = os.clock() + duration
+
+	if Config.DryRun then
+		warn(string.format("[Anti-Cheat] DRY RUN: would quarantine %s for %ds", player.Name, duration))
+		return
+	end
+
+	warn(string.format("[Anti-Cheat] %s quarantined for %ds", player.Name, duration))
+	player:SetAttribute("AntiCheatQuarantined", true)
+	local ok, err = pcall(function()
+		player.ReplicationFocus = getFocusPart()
+	end)
+	if not ok then
+		warn("[Anti-Cheat] Could not set ReplicationFocus: " .. tostring(err))
+	end
+end
+
+local function endQuarantine(player, state)
+	state.quarantineUntil = nil
+
+	if not Config.DryRun then
+		warn(string.format("[Anti-Cheat] %s released from quarantine", player.Name))
+		player:SetAttribute("AntiCheatQuarantined", nil)
+		pcall(function()
+			player.ReplicationFocus = nil -- back to following their character
+		end)
+	end
+
+	resetBaseline(state) -- grace period, so quarantine side effects aren't judged
+end
+
+-- Returns true while the player is quarantined (and releases them when it ends).
+local function updateQuarantine(player, state, now)
+	local untilTime = state.quarantineUntil
+	if not untilTime then
+		return false
+	end
+	if now < untilTime then
+		state.lastPos = nil
+		state.lastTime = nil
+		return true
+	end
+	endQuarantine(player, state)
+	return false
 end
 
 -- ---------------------------------------------------------------------------
@@ -131,8 +227,20 @@ local function applyBridgeVerdicts(body)
 			tostring(verdict.reason),
 			tostring(verdict.strikes)
 		))
-		if verdict.action == "kick" and player and Config.Bridge.ApplyKicks and not Config.DryRun then
-			player:Kick("Kicked by anti-cheat.")
+
+		if player and not Config.DryRun then
+			if verdict.action == "kick" and Config.Bridge.ApplyKicks then
+				player:Kick("Kicked by anti-cheat.")
+			elseif verdict.action == "quarantine" and Config.Bridge.ApplyQuarantine and Config.Quarantine.Enabled then
+				local state = states[player]
+				if state and not state.quarantineUntil then
+					-- `until` is a Lua keyword, so it has to be read with brackets.
+					local remaining = (tonumber(verdict["until"]) or 0) - workspace:GetServerTimeNow()
+					if remaining > 0 then
+						startQuarantine(player, state, math.min(remaining, Config.Quarantine.Duration * 2))
+					end
+				end
+			end
 		end
 	end
 end
@@ -226,6 +334,10 @@ local function registerViolation(player, state, kind, detail)
 			player:Kick("Kicked by anti-cheat (" .. kind .. ").")
 		end
 		state.strikes = {}
+	elseif Config.Quarantine.Enabled
+		and total >= Config.Quarantine.Threshold
+		and not state.quarantineUntil then
+		startQuarantine(player, state, Config.Quarantine.Duration)
 	end
 end
 
@@ -294,7 +406,10 @@ RunService.Heartbeat:Connect(function(dt)
 
 	local now = os.clock()
 	for player, state in pairs(states) do
-		checkMovement(player, state, now)
+		-- Nothing is judged while a player is quarantined.
+		if not updateQuarantine(player, state, now) then
+			checkMovement(player, state, now)
+		end
 	end
 end)
 
@@ -343,6 +458,9 @@ local function onShot(player, weapon, direction)
 	end
 
 	local now = os.clock()
+	if updateQuarantine(player, state, now) then
+		return -- nothing is judged while quarantined
+	end
 
 	-- Unknown weapon names share one bucket, so spamming made-up names can't
 	-- be used to dodge the rapid-fire check.
@@ -454,10 +572,17 @@ for _, player in ipairs(Players:GetPlayers()) do
 	onPlayerAdded(player)
 end
 
+-- Quarantine needs instance streaming to do anything.
+if Config.Quarantine.Enabled and not workspace.StreamingEnabled then
+	warn("[Anti-Cheat] Quarantine disabled: Workspace.StreamingEnabled is off.")
+	Config.Quarantine.Enabled = false
+end
+
 startBridge()
 
 print(string.format(
-	"[Anti-Cheat] Loaded successfully%s%s.",
-	Config.DryRun and " (DRY RUN: no kicks)" or "",
+	"[Anti-Cheat] Loaded successfully%s%s%s.",
+	Config.DryRun and " (DRY RUN: no punishments)" or "",
+	Config.Quarantine.Enabled and " (quarantine on)" or "",
 	Config.Bridge.Enabled and " (bridge on)" or ""
 ))
