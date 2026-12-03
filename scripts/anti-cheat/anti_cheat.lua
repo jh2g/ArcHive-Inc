@@ -1,5 +1,5 @@
 --[[
-	ArcHive Inc - Server-side Anti-Cheat (v2)
+	ArcHive Inc - Server-side Anti-Cheat (v2 + optional Rust bridge)
 	Detects speed hacking, teleports, rapid fire, and aimbot-like accuracy.
 	Place this Script in ServerScriptService.
 
@@ -11,8 +11,10 @@
 	  * Hits are verified by a SERVER raycast, not trusted from the client.
 	  * Per-weapon fire rates, with tolerance for network jitter.
 	  * DryRun mode: log only, never kick. Leave it on until you've tuned the numbers.
+	  * Optional bridge: forwards events to the Rust service (Config.Bridge).
+	    Off by default. These local checks always keep working without it.
 
-	Client contract (changed!):
+	Client contract:
 	  ReplicatedStorage.ShotFired:FireServer(weaponName: string, direction: Vector3)
 	  `direction` is the aim direction from the player's head.
 
@@ -25,6 +27,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ServerStorage = game:GetService("ServerStorage")
+local HttpService = game:GetService("HttpService")
 
 -- ---------------------------------------------------------------------------
 -- Configuration
@@ -55,6 +58,16 @@ local Config = {
 
 	StrikeWindow = 120,             -- seconds before a strike expires
 	KickThreshold = 5,              -- total strike weight that triggers a kick
+
+	-- Optional connection to the Rust service. See the setup steps in the repo.
+	Bridge = {
+		Enabled = false,
+		Url = "https://your-server.example.com", -- no trailing slash
+		SecretName = "AntiCheatKey",             -- name of the secret in Creator Hub
+		FlushInterval = 2,                       -- seconds between uploads
+		MaxQueue = 3000,                         -- events held while uploading fails
+		ApplyKicks = false,                      -- false = Rust verdicts are only logged
+	},
 }
 
 local StrikeWeights = {
@@ -84,6 +97,104 @@ local function resetBaseline(state, grace)
 	state.lastPos = nil
 	state.lastTime = nil
 	state.graceUntil = os.clock() + (grace or Config.GracePeriod)
+end
+
+-- ---------------------------------------------------------------------------
+-- Bridge: queue events and upload them to the Rust service
+-- ---------------------------------------------------------------------------
+local eventQueue = {}
+
+local function queueEvent(event)
+	if not Config.Bridge.Enabled then
+		return
+	end
+	if #eventQueue >= Config.Bridge.MaxQueue then
+		return -- service unreachable for a while: drop new events instead of growing forever
+	end
+	table.insert(eventQueue, event)
+end
+
+local function applyBridgeVerdicts(body)
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(body)
+	end)
+	if not ok or type(decoded) ~= "table" or type(decoded.verdicts) ~= "table" then
+		return
+	end
+
+	for _, verdict in ipairs(decoded.verdicts) do
+		local player = Players:GetPlayerByUserId(verdict.player_id)
+		warn(string.format(
+			"[Anti-Cheat][Bridge] %s: %s (%s) - strikes %s",
+			player and player.Name or tostring(verdict.player_id),
+			tostring(verdict.action),
+			tostring(verdict.reason),
+			tostring(verdict.strikes)
+		))
+		if verdict.action == "kick" and player and Config.Bridge.ApplyKicks and not Config.DryRun then
+			player:Kick("Kicked by anti-cheat.")
+		end
+	end
+end
+
+local function startBridge()
+	if not Config.Bridge.Enabled then
+		return
+	end
+
+	-- Secrets only exist on live servers (not local playtests) and can only be
+	-- used in headers/URLs, never in the request body.
+	local okSecret, secret = pcall(function()
+		return HttpService:GetSecret(Config.Bridge.SecretName)
+	end)
+	if not okSecret then
+		warn("[Anti-Cheat] Bridge disabled: secret '" .. Config.Bridge.SecretName
+			.. "' is unavailable (secrets don't work in local playtests).")
+		Config.Bridge.Enabled = false
+		eventQueue = {}
+		return
+	end
+
+	task.spawn(function()
+		local failures = 0
+		while true do
+			-- Back off while the service is failing, up to 6x the normal interval.
+			task.wait(Config.Bridge.FlushInterval * (1 + math.min(failures, 5)))
+
+			if #eventQueue > 0 then
+				local batch = eventQueue
+				eventQueue = {}
+
+				local ok, response = pcall(function()
+					return HttpService:RequestAsync({
+						Url = Config.Bridge.Url .. "/v1/events",
+						Method = "POST",
+						Headers = {
+							["Content-Type"] = "application/json",
+							["x-api-key"] = secret,
+						},
+						Body = HttpService:JSONEncode({
+							server_id = game.JobId,
+							events = batch,
+						}),
+					})
+				end)
+
+				if ok and response.Success then
+					failures = 0
+					applyBridgeVerdicts(response.Body)
+				else
+					failures += 1
+					-- The batch is dropped on purpose: the local checks are the
+					-- source of truth, so a failed upload loses nothing critical.
+					if failures == 1 or failures % 10 == 0 then
+						warn("[Anti-Cheat] Bridge upload failed ("
+							.. tostring(ok and response.StatusCode or response) .. ")")
+					end
+				end
+			end
+		end
+	end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -132,6 +243,15 @@ local function checkMovement(player, state, now)
 	end
 
 	local pos = root.Position
+
+	queueEvent({
+		type = "movement",
+		player_id = player.UserId,
+		time = workspace:GetServerTimeNow(),
+		position = { pos.X, pos.Y, pos.Z },
+		seated = humanoid.SeatPart ~= nil,
+	})
+
 	local lastPos, lastTime = state.lastPos, state.lastTime
 	state.lastPos, state.lastTime = pos, now
 
@@ -238,6 +358,14 @@ local function onShot(player, weapon, direction)
 		table.remove(state.recentShots, 1)
 	end
 
+	queueEvent({
+		type = "shot",
+		player_id = player.UserId,
+		time = workspace:GetServerTimeNow(),
+		weapon = bucket,
+		hit = hit,
+	})
+
 	-- Rapid fire.
 	if last then
 		local interval = now - last
@@ -288,6 +416,11 @@ graceEvent.Event:Connect(function(player, seconds)
 	local state = states[player]
 	if state then
 		resetBaseline(state, typeof(seconds) == "number" and seconds or nil)
+		queueEvent({
+			type = "authorized_teleport",
+			player_id = player.UserId,
+			time = workspace:GetServerTimeNow(),
+		})
 	end
 end)
 
@@ -298,11 +431,13 @@ local function onPlayerAdded(player)
 	local state = newState()
 	states[player] = state
 	resetBaseline(state) -- grace period on join
+	queueEvent({ type = "respawn", player_id = player.UserId, time = workspace:GetServerTimeNow() })
 
 	player.CharacterAdded:Connect(function()
 		local current = states[player]
 		if current then
 			resetBaseline(current) -- grace period on every respawn
+			queueEvent({ type = "respawn", player_id = player.UserId, time = workspace:GetServerTimeNow() })
 		end
 	end)
 end
@@ -311,6 +446,7 @@ Players.PlayerAdded:Connect(onPlayerAdded)
 
 Players.PlayerRemoving:Connect(function(player)
 	states[player] = nil
+	queueEvent({ type = "leave", player_id = player.UserId })
 end)
 
 -- Players already in the game (Studio testing).
@@ -318,4 +454,10 @@ for _, player in ipairs(Players:GetPlayers()) do
 	onPlayerAdded(player)
 end
 
-print(string.format("[Anti-Cheat] Loaded successfully%s.", Config.DryRun and " (DRY RUN: no kicks)" or ""))
+startBridge()
+
+print(string.format(
+	"[Anti-Cheat] Loaded successfully%s%s.",
+	Config.DryRun and " (DRY RUN: no kicks)" or "",
+	Config.Bridge.Enabled and " (bridge on)" or ""
+))
