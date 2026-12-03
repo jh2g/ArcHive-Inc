@@ -1,0 +1,8 @@
+[package]
+name = "archive-anticheat"
+version = "0.1.0"
+edition = "2021"
+description = "ArcHive Inc anti-cheat detection engine"
+license = "MIT"
+
+[dependencies]
