@@ -8,3 +8,6 @@ knit
 roblox-studio
 game-studio
 multiplayer
+C#
+C++
+Rust [ When Needed ]
