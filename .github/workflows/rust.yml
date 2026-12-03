@@ -1,0 +1,20 @@
+name: Rust tests
+
+on:
+  push:
+    paths:
+      - "scripts/anti-cheat/rust/**"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths:
+      - "scripts/anti-cheat/rust/**"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: scripts/anti-cheat/rust
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
