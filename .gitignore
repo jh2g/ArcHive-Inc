@@ -34,3 +34,6 @@ user_ids.txt
 *.tmp
 temp/
 .cache/
+
+# Rust
+target/
