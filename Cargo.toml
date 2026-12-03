@@ -1,0 +1,8 @@
+[package]
+name = "archive-lagcomp"
+version = "0.1.0"
+edition = "2021"
+description = "ArcHive Inc server-side lag compensation (hitscan rewind)"
+license = "MIT"
+
+[dependencies]
