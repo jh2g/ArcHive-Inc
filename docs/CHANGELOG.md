@@ -174,7 +174,7 @@ Verified clean: CustomWalkAnimation, VR script, PromptReplacer, FirearmComponent
 **Known Issues**
 - Quarantine (ReplicationFocus culling) not yet tested in live play; behavior of the quarantined player's own character and physics is unverified
 - Lag compensation crate is not integrated with any game; hitscan only (no projectile support)
-- Anti-cheat v2 thresholds not yet tuned against live play (dry-run mode on)
-- Anti-cheat shot checks expect `ShotFired:FireServer(weaponName, direction)`; weapon scripts still need updating
+- Anti-cheat and HitValidator thresholds not yet tuned against live play (dry-run and log-only modes on)
+- VehicleService does not yet verify that the player owns the car they request
 - Cmdr server commands log a warning and skip when referenced assets are missing
 - Roblox animation restrictions still under investigation
