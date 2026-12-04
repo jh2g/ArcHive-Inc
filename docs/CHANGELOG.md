@@ -4,7 +4,33 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Anti-Cheat Quarantine & Experimental Lag Compensation
+### Hit Validation & Game-Side Hardening
+
+**As of December (End of Q4)**
+
+**[1] HitValidator (Luau)**
+
+- Added `scripts/anti-cheat/HitValidator.lua`, which checks every hit claim on the server
+  - Tool must belong to the shooter, hit parts must belong to the target, and the target must be within range
+  - Hit rate is limited to each weapon's own fire rate (read from its Setting module), with shotgun, burst and explosive allowances
+  - Reports (but by default does not cancel) hits through walls
+- Starts in log-only mode: problems are reported but hits are still allowed
+
+**[2] Anti-Cheat Integration**
+
+- Added an `AntiCheatReport` event so other server scripts can report violations
+- New violation types `HitRate`, `InvalidHit` and `WallShot`, which feed the same strike, quarantine and kick tiers
+- `AntiCheatGrace` is now used by the vehicle spawner so spawning a car isn't flagged as a teleport
+
+**[3] Fixes in Game Scripts**
+
+- Gun server script: stopped trusting the client-supplied shooter, added hit validation, kicks now stop the hit, and the temporary ban list now works (it stored objects but compared names)
+- VehicleService: spawn requests now only accept the real spawn pads, and no longer error when every pad is occupied
+- Cmdr: fixed an infinite loop in the tokenizer when input contained newlines
+
+**Result:** Normal play (all guns, sprinting, car spawning) produces no false flags in testing. HitValidator and the anti-cheat are still in log-only/dry-run mode.
+
+--- ### Anti-Cheat Quarantine & Experimental Lag Compensation
 
 **As of December (End of Q4)**
 
