@@ -29,6 +29,10 @@
 	another server script, tell the anti-cheat:
 	  game.ServerStorage.AntiCheatGrace:Fire(player, 3)  -- 3 seconds of leniency
 
+	Reports from other server scripts (for example HitValidator) come in through
+	game.ServerStorage.AntiCheatReport:Fire(player, kind, detail). `kind` must be a
+	key of StrikeWeights below.
+
 	While quarantined, a player has the attribute "AntiCheatQuarantined" = true.
 	Your UI can read it to tell them what's happening.
 ]]
@@ -97,6 +101,10 @@ local StrikeWeights = {
 	RapidFire = 1,
 	Teleport = 2,
 	Aimbot = 2,
+	-- Reported by HitValidator:
+	HitRate = 1,
+	InvalidHit = 2,
+	WallShot = 1,
 }
 
 -- ---------------------------------------------------------------------------
@@ -516,7 +524,7 @@ task.spawn(function()
 	if shotEvent and shotEvent:IsA("RemoteEvent") then
 		shotEvent.OnServerEvent:Connect(onShot)
 	else
-		warn("[Anti-Cheat] RemoteEvent 'ShotFired' not found in ReplicatedStorage. Rapid fire & aimbot checks disabled.")
+		print("[Anti-Cheat] No 'ShotFired' RemoteEvent (fine: this game's hits are checked by HitValidator instead).")
 	end
 end)
 
@@ -540,6 +548,30 @@ graceEvent.Event:Connect(function(player, seconds)
 			time = workspace:GetServerTimeNow(),
 		})
 	end
+end)
+
+-- ---------------------------------------------------------------------------
+-- Reports from other server scripts (HitValidator)
+-- ---------------------------------------------------------------------------
+local reportEvent = Instance.new("BindableEvent")
+reportEvent.Name = "AntiCheatReport"
+reportEvent.Parent = ServerStorage
+
+reportEvent.Event:Connect(function(player, kind, detail)
+	if typeof(player) ~= "Instance" or not player:IsA("Player") then
+		return
+	end
+	if typeof(kind) ~= "string" or not StrikeWeights[kind] then
+		return
+	end
+	local state = states[player]
+	if not state then
+		return
+	end
+	if updateQuarantine(player, state, os.clock()) then
+		return -- nothing is judged while quarantined
+	end
+	registerViolation(player, state, kind, typeof(detail) == "string" and detail or "reported")
 end)
 
 -- ---------------------------------------------------------------------------
